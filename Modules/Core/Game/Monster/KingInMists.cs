@@ -69,6 +69,8 @@ public static partial class KingInMists
     const int MazePortalReach = 6;
     static readonly Store<InstanceState, MazeExit> MazeExits = new();
     static readonly Store<InstanceState, MazeRecovery> MazeRecoveries = new();
+    static readonly Store<InstanceState, CentralShrineState> CentralShrines = new();
+    sealed record CentralShrineState(uint Id, StateMachineData States);
 
     sealed class MazeRecovery(Player traveller, (int X, int Y) origin)
     {
@@ -915,8 +917,17 @@ public static partial class KingInMists
             if (_phase == 1) boss.KingGrace = true;
             try
             {
-                await FindOrSpawnFetishes();
-                await SpawnCentralShrine();
+                if (_phase == 1)
+                {
+                    await FindOrSpawnFetishes();
+                    await SpawnCentralShrine();
+                }
+                else
+                {
+                    ReleaseSurvivingFetishes();
+                    if (!CentralShrines.TryGetValue(_instance, out _))
+                        await SpawnCentralShrine();
+                }
                 // The arena room objects (platform shield, descension object, RitualBossPortal) need their own component
                 // layouts; the generic EffectObject blob aborted the client on entry (0xe0000001 in KERNELBASE, live
                 // 2026-10-31), so they are not created until their types are ported.
@@ -1913,11 +1924,18 @@ public static partial class KingInMists
         async Task SpawnCentralShrine()
         {
             if (_centralShrine is not null) return;
+            if (CentralShrines.TryGetValue(_instance, out var existing))
+            {
+                _centralShrine = existing.Id;
+                _centralShrineStates = existing.States;
+                return;
+            }
             var (x, y) = player.Layout.Near((_origin.X, _origin.Y - 12));
             uint shrineId = player.TakeObjectId();
             var states = new StateMachineData([0], 0, ["active_pillars"]);
             _centralShrine = shrineId;
             _centralShrineStates = states;
+            CentralShrines.AddOrUpdate(_instance, new(shrineId, states));
             var obj = new RitualPillarObject(x, y, 0f, CentralShrineModel, states);
             await Game.SendWorldCreate(player, shrineId,
                 InstanceEntities.CreateObject(shrineId, InstanceEntities.ObjectTypeHash(CentralShrine), obj.Blob()),
@@ -1933,8 +1951,21 @@ public static partial class KingInMists
             int value = Math.Min(3, states.SharedStates[0] + 1);
             states = states.Set("active_pillars", value);
             _centralShrineStates = states;
+            CentralShrines.AddOrUpdate(_instance, new(shrineId, states));
             await Game.SendWorldRecord(player, shrineId, InstanceEntities.StateMachineUpdate(shrineId, RitualPillarObject.StateMachineComponentIndex, states),
                 $"0x02bc central HugeRitualShrine 0x{shrineId:x} active_pillars = {value}");
+        }
+
+        void ReleaseSurvivingFetishes()
+        {
+            foreach (var (fetishId, fetish) in player.Area.Monsters.ToArray())
+            {
+                if (!IsFetish(fetish.Variety) || fetish.Dead || fetish.Life == 0) continue;
+                fetish.FetishGrace = false;
+                player.Area.Buffs.Clear(fetishId, CannotBeDamagedRow, fetishId);
+                SetStats(player, fetishId, [(Stat.HideMiniLifeBar, 0)]);
+                Note($"0x01b3 Mystic Fetish 0x{fetishId:x} becomes vulnerable for phase {_phase}");
+            }
         }
 
         // The three Mystic Fetishes are room objects of arena.arm (not doodads), so the server has to create them. They
@@ -1977,8 +2008,8 @@ public static partial class KingInMists
             for (int i = 0; i < _fetishes.Length; i++)
             {
                 if (_fetishes[i] is not { } fetishId || _fetishBuffs[i] is not null) continue;
-                if (player.Area.Monsters.TryGetValue(fetishId, out var fetish))
-                    fetish.FetishGrace = true;
+                if (!player.Area.Monsters.TryGetValue(fetishId, out var fetish)
+                    || fetish.Dead || fetish.Life == 0 || !fetish.FetishGrace) continue;
                 _fetishBuffs[i] = 1;
                 player.Area.Buffs.Set(fetishId, new(CannotBeDamagedRow, fetishId));
                 SetStats(player, fetishId, [(Stat.HideMiniLifeBar, 1)]); Note($"0x01b3 Mystic Fetish {i + 1} hides its overhead life bar until the ritual");

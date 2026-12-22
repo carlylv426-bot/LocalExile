@@ -586,7 +586,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   a melee player was reverted and the model snapped back to the ramp start. Some backward dashes still settle with
   20-41-cell corrections when the client cuts its move clip; the measured table is in PR #425.
   The maze return portal requires interaction. Rituals apply movement penalties and create blood and swamp ground
-  hazards. Shadow Effigies pulse Shadow Surge and treant effigies emit Mystic Miasma.
+  hazards. Shadow Effigies pulse Shadow Surge and treant effigies emit Mystic Miasma. Phase 3 no longer respawns
+  destroyed Mystic Fetishes, re-locks fetishes with `FetishGrace`, or duplicates the central shrine; surviving
+  phase-1 fetishes are unlocked when phase 3 starts.
   The exact phase triggers, monster Energy Shield, and remaining native animations need more capture evidence.
   Code: `Modules/Core/Game/Monster/KingInMists.cs`, `ItemDrops.KingInMists`, `MapDevice`.
   Docs: [king-in-the-mists](../docs/game/king-in-the-mists.md).

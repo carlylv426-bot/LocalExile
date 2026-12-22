@@ -349,7 +349,8 @@ the two gems/card directly (`ItemDrops.KingInMists`). Corpse items and the altar
 - On the maze return: teleports the humanoid back to the mapboss, sets its life to the official 25% husk value (and
   sends `0x1b1`), plays the staff slam and waits for the full `EASVoodooKingBecomeATree` morph (5.5 s), removes the
   humanoid, spawns `VoodooKingBoss3` with full 25,209,864 life and `KingGrace` (7 s, matching the official first-action
-  timing) and starts phase 3.
+  timing) and starts phase 3. Phase 3 does not respawn destroyed Mystic Fetishes or re-apply `FetishGrace`, unlocks any
+  surviving phase-1 fetishes so they stay targetable and killable, and reuses the existing central shrine.
 - Phase 3: Treant Slam, Bug Bomb, Bugrend (`BugSoulrend`, six projectiles), Summon Effigy, Ritual of Meditation/Dance
   (icon/duration only), VoodooKingPunishment and the default attack. The treant walks after a player that kites it
   (`Move` 0x2909) instead of standing at the altar between casts. There is no pre-cast model alignment: the action's
