@@ -635,6 +635,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   Vaal Ground Slam's radial wave, Vaal Fireball, Vaal Spark and Vaal Discipline (allied recharge).
   Vaal Ground Slam and its mercenary variant are warcry-exertable via vaal_skill_exertable.
   Vaal Fireball's launched spiral continues while walking. Pending launches end on death and stay ended after revival.
+  Vaal Fireball, Vaal Spark, Vaal Lightning Arrow and Vaal Power Siphon also execute their special shapes through
+  Totem, Trap and Mine proxies; Vaal projectile totems spend their single stored cast per totem.
   Triumvirate Authority's socketed Vaal damage modifier applies to hits, ailments and skill damage over time. Its soul
   refund modifier rolls on an affordable use and preserves the normal soul gain prevention. Its mitigation bypass
   and lucky damage rolls apply to socketed Vaal hits. Its on-use modifiers grant Elusive without refreshing an existing

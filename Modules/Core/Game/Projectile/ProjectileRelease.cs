@@ -5,6 +5,65 @@ using GameServer.Core.World;
 
 public static partial class Game
 {
+    const string VaalSparkEffect = "VaalSpark";
+    const string VaalFireballEffect = "VaalFireball";
+
+    // The default profile substitutes one shot for a missing base count. Vaal Spark
+    // already supplies that base as its hundred-shot stream; quality adds to the stream.
+    static ProjectileUse PrepareVaalSpark(Player player, ProjectileSession session, ushort skillId,
+        (ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem,
+        IReadOnlyDictionary<uint, int> own, ProjectileUse use, ushort sequence, uint repeatsLeft,
+        Func<bool> canEmit, ProjectileVector? fixedOrigin = null)
+    {
+        int extra = use.Profile.Count - (GolemStat(own, Stat.BaseNumberOfProjectiles) > 0 ? 0 : 1);
+        int count = Math.Clamp(GolemStat(own, Stat.BaseNumberOfProjectilesInSpiralNova) + extra, 1, 256);
+        long interval = Math.Max(1L, ProjectileRuntime.Time(GolemStat(own, Stat.ProjectileSpiralNovaTimeMs) / (1000d * count)));
+        var profile = use.Profile with { Count = count, SequentialDelay = interval, ShareSequentialHits = true };
+        use = ClientDrawnVolley(player, session, skillId, gem, use with { Profile = profile }, sequence, repeatsLeft);
+        if (fixedOrigin is { } origin) use = use with { Origin = origin };
+        var angles = RandomVolleyAngles(sequence, count, use.Emitter.Id, use.Aim - use.Origin, repeatsLeft);
+        return use with { CanEmit = canEmit, Profile = use.Profile with { NativeVolley = new() { Angles = angles } } };
+    }
+
+    static void ScheduleVaalFireballSpiral(Player player, ProjectileSession session, long startAt,
+        IReadOnlyDictionary<uint, int> own, Func<bool> firstCurrent, Func<bool> continueCurrent,
+        Func<ProjectileUse> capture)
+    {
+        int count = Math.Max(1, GolemStat(own, Stat.BaseNumberOfProjectilesInSpiralNova));
+        int span = GolemStat(own, Stat.ProjectileSpiralNovaTimeMs);
+        int degrees = GolemStat(own, Stat.ProjectileSpiralNovaAngle);
+        ProjectileUse? captured = null;
+        bool convertedToSplit = false;
+        ProjectileVector baseDirection = default;
+        bool SpiralCurrent() => !convertedToSplit && (captured is null ? firstCurrent() : continueCurrent());
+        for (int i = 0; i < count; i++)
+        {
+            double turn = i / (double)count;
+            long at = startAt + ProjectileRuntime.Time(turn * span / 1000d);
+            session.Schedule(at, SpiralCurrent, () =>
+            {
+                if (captured is null)
+                {
+                    convertedToSplit = (long)PlayerStat(player, Stat.ModifiersToNumberOfProjectilesInsteadApplyToSplitting)
+                        + GolemStat(own, Stat.ModifiersToNumberOfProjectilesInsteadApplyToSplitting) != 0;
+                    captured = capture();
+                    captured = captured with
+                    {
+                        Profile = captured.Profile with
+                        {
+                            ContactCells = captured.Profile.ContactCells
+                                ?? SkillsFor(player).ProjectileContactCells(captured.Profile.Id) ?? 3,
+                        },
+                    };
+                    var ray = captured.Aim - captured.Origin;
+                    baseDirection = ray.Length > 0 ? ray.Unit : new ProjectileVector(1, 0);
+                }
+                var direction = baseDirection.Rotate(turn * degrees * Math.PI / 180);
+                return captured with { Aim = captured.Origin + direction * captured.Profile.Range };
+            });
+        }
+    }
+
     // Freeze and shock read the skill's panel inputs at contact. Ignite takes its chance at release.
     // Keep projectile-only bonuses off the cached gem, which a melee stage can also use.
     static IReadOnlyDictionary<uint, int> ProjectileAilmentStats(IReadOnlyDictionary<uint, int> player,
@@ -282,10 +341,11 @@ public static partial class Game
         // A spell's repeats (SpellRepeats) release again a cast time apart, with the use's critical roll; a new action
         // cancels the rest, as it ends the client's.
         // shortcut: a repeat keeps the cast's aim point; check live whether the client re-aims at a moving target.
-        if (SkillsFor(player).EffectId(gem.Effect) == "VaalSpark")
+        if (SkillsFor(player).EffectId(gem.Effect) == VaalSparkEffect)
         {
             if (player.VaalUse is not { Executed: true } paid || paid.Skill != skillId || paid.Effect != gem.Effect)
                 return Task.CompletedTask;
+            var own = SupportedSkill(player, skillId).Stats;
             int sparkRepeats = SpellRepeats(player, skillId, gem.Effect);
             for (int index = 0; index <= sparkRepeats; index++)
             {
@@ -296,55 +356,23 @@ public static partial class Game
                 {
                     var use = CaptureGemProjectile(player, session, skillId, gem, aim, criticalRoll, sequence,
                         repeatsLeft: left, repeat: ordinal, sacrifice: sacrifice, reoccurrenceMore: paid.PactDamageMore);
-                    var own = SupportedSkill(player, skillId).Stats;
-                    // The default profile substitutes one shot for a missing base count. Vaal Spark
-                    // already supplies that base as its hundred-shot stream; quality adds to the stream.
-                    int extra = use.Profile.Count - (GolemStat(own, Stat.BaseNumberOfProjectiles) > 0 ? 0 : 1);
-                    int count = Math.Clamp(GolemStat(own, Stat.BaseNumberOfProjectilesInSpiralNova) + extra, 1, 256);
-                    long interval = ProjectileRuntime.Time(GolemStat(own, Stat.ProjectileSpiralNovaTimeMs) / (1000d * count));
-                    var profile = use.Profile with { Count = count, SequentialDelay = interval, ShareSequentialHits = true };
-                    use = ClientDrawnVolley(player, session, skillId, gem, use with { Profile = profile }, sequence, left);
-                    var angles = RandomVolleyAngles(sequence, count, use.Emitter.Id, use.Aim - use.Origin, left);
-                    return use with { CanEmit = () => session.Active && player.PlayerLife > 0 && player.ProjectileActive(epoch),
-                        Profile = use.Profile with { NativeVolley = new() { Angles = angles } } };
+                    return PrepareVaalSpark(player, session, skillId, gem, own, use, sequence, left,
+                        () => session.Active && player.PlayerLife > 0 && player.ProjectileActive(epoch));
                 });
             }
             return Task.CompletedTask;
         }
-        if (SkillsFor(player).EffectId(gem.Effect) == "VaalFireball")
+        if (SkillsFor(player).EffectId(gem.Effect) == VaalFireballEffect)
         {
             if (player.VaalUse is not { Executed: true } paid || paid.Skill != skillId || paid.Effect != gem.Effect)
                 return Task.CompletedTask;
             var own = SupportedSkill(player, skillId).Stats;
-            int count = GolemStat(own, Stat.BaseNumberOfProjectilesInSpiralNova);
-            int span = GolemStat(own, Stat.ProjectileSpiralNovaTimeMs);
-            int degrees = GolemStat(own, Stat.ProjectileSpiralNovaAngle);
             // Capture once at the cast contact. Walking after release cannot interrupt a paid spiral.
-            ProjectileUse? captured = null;
-            bool convertedToSplit = false;
-            bool SpiralCurrent() => !convertedToSplit && session.Active && player.PlayerLife > 0
-                && (captured is null ? Valid() && VaalAdmissionCurrent(player, paid)
-                    : RetainedVaalPaymentCurrent(player, paid, skillId, gem.Effect));
-            for (int i = 0; i < count; i++)
-            {
-                double turn = i / (double)count;
-                session.Schedule(ProjectileRuntime.Time(acceptedAt + delay + turn * span / 1000d), SpiralCurrent, () =>
-                    {
-                        if (captured is null)
-                        {
-                            convertedToSplit = (long)PlayerStat(player, Stat.ModifiersToNumberOfProjectilesInsteadApplyToSplitting)
-                                + GolemStat(own, Stat.ModifiersToNumberOfProjectilesInsteadApplyToSplitting) != 0;
-                            captured = CaptureGemProjectile(player, session, skillId, gem, aim, criticalRoll, sequence,
-                                sacrifice: sacrifice, reoccurrenceMore: paid.PactDamageMore);
-                            captured = captured with { Profile = captured.Profile with
-                            {
-                                ContactCells = SkillsFor(player).ProjectileContactCells(captured.Profile.Id) ?? 3,
-                            }};
-                        }
-                        var direction = (captured.Aim - captured.Origin).Unit.Rotate(turn * degrees * Math.PI / 180);
-                        return captured with { Aim = captured.Origin + direction * captured.Profile.Range };
-                    });
-            }
+            ScheduleVaalFireballSpiral(player, session, ProjectileRuntime.Time(acceptedAt + delay), own,
+                () => session.Active && player.PlayerLife > 0 && Valid() && VaalAdmissionCurrent(player, paid),
+                () => session.Active && player.PlayerLife > 0 && RetainedVaalPaymentCurrent(player, paid, skillId, gem.Effect),
+                () => CaptureGemProjectile(player, session, skillId, gem, aim, criticalRoll, sequence,
+                    sacrifice: sacrifice, reoccurrenceMore: paid.PactDamageMore));
             return Task.CompletedTask;
         }
         if (effect == VaalSplitArrowEffect)

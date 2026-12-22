@@ -2089,7 +2089,9 @@ public static partial class Game
             bool nestedTrap = !placed.Mine && MinedLightningTraps.TryGetValue(original.Own, out _);
             bool RuntimeCurrent() => session.Active && ReferenceEquals(lifetime, CombatLifetime)
                 && (!nestedTrap || placed.Source is { } source && player.GemSourceLifetimes.IsCurrent(source));
-            ProjectileUse Capture()
+            bool VaalEmitCurrent() => RuntimeCurrent() && player.PlayerLife > 0
+                && (placed.Source is null || player.GemSourceLifetimes.IsCurrent(placed.Source));
+            ProjectileUse? Capture()
             {
                 var distillerOwner = nestedTrap ? original : placed;
                 using var distillerScope = PlacedDistillers.TryGetValue(distillerOwner, out var distiller) ? new MasterDistillerScope(distiller) : null;
@@ -2119,7 +2121,11 @@ public static partial class Game
                 // and Twister's wander): it leaves from the trap or mine whatever the skill.
                 var origin = use.Origin;
                 // Its random spread and wander are seeded by the use's sequence: the object's id, so two do not match.
-                use = ClientDrawnVolley(player, session, placed.Skill, payload, use, sequence, 0) with { Origin = origin };
+                if (effect == VaalSparkEffect)
+                    use = PrepareVaalSpark(player, session, placed.Skill, payload, placed.Own, use, sequence,
+                        repeatsLeft: 0, canEmit: VaalEmitCurrent, fixedOrigin: origin);
+                else
+                    use = ClientDrawnVolley(player, session, placed.Skill, payload, use, sequence, 0) with { Origin = origin };
                 if (pyroclast) use = PyroclastMortars(player, placed, use);
                 // The rig's flight clip is what shows art that has no default animation (Spark's sparks).
                 var offense = ((ProjectileOffense)use.Payload!).ScaleDamage(releaseMore);
@@ -2129,15 +2135,27 @@ public static partial class Game
                     Presentation = WithProjectileClips(offense.Presentation, SkillsFor(player).Clips(use.Profile.Id),
                         use.Profile.Range / Math.Max(1, use.Profile.Speed)) } };
                 if (!placed.Mine) use = MaybeAttachTrapShockedGround(player, use, placed.Own, placed.Offense?.Caster ?? CharacterPlayerStats(player));
+                if (effect == VaalPowerSiphonEffect)
+                    return AimVaalPowerSiphon(player, use, at);
+                if (effect == VaalLightningArrowEffect)
+                {
+                    double attackSeconds = AttackSecondsForHand(player, placed.Skill,
+                        trapHand ?? AttackHandFor(player, placed.Skill, sequence), startingPair: false, selfUsed: false);
+                    return PrepareVaalLightningArrow(use, attackSeconds,
+                        placed.Own.GetValueOrDefault(Stat.ProjectileRandomAngleBasedOnDistanceToTargetLocationPct))
+                        with { CanEmit = VaalEmitCurrent };
+                }
                 return use;
             }
-            if (IsBarrageGem(effect))
+            if (effect == VaalFireballEffect)
+                ScheduleVaalFireballSpiral(player, session, session.Runtime.Now, placed.Own, RuntimeCurrent, VaalEmitCurrent,
+                    () => Capture()!);
+            else if (IsBarrageGem(effect))
                 ScheduleBarrage(player, session, placed.Skill, placed.Effect, now,
                     AttackSecondsForHand(player, placed.Skill, AttackHandFor(player, placed.Skill, sequence), startingPair: false,
                         selfUsed: false), sequence,
-                    () => RuntimeCurrent() && player.PlayerLife > 0
-                        && (placed.Source is null || player.GemSourceLifetimes.IsCurrent(placed.Source)),
-                    _ => Capture());
+                    VaalEmitCurrent,
+                    _ => Capture()!);
             else
                 session.Schedule(session.Runtime.Now, RuntimeCurrent, Capture);
             if (!pyroclast) return;

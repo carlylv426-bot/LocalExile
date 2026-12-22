@@ -1491,11 +1491,18 @@ public static partial class Game
                             CaptureSkillCriticalRoll(player, totem.SkillId), sequence, totem: totem), sequence, 0));
                 continue;
             }
-            long releaseAt = ProjectileRuntime.Time(totem.NextCast);
-            if (formation is not null) totem.NextCast = double.PositiveInfinity;
-            session.Schedule(releaseAt,
-                () => castInterruption == totem.CastInterruption && ReferenceEquals(lifetime, CombatLifetime)
-                    && SpellTotemCurrent(player, totem),
+            long releaseAt = Math.Max(session.Runtime.Now, ProjectileRuntime.Time(totem.NextCast));
+            if (formation is not null || SkillsFor(player).IsVaal(gem.Effect))
+                totem.NextCast = double.PositiveInfinity;
+            if (effect == VaalFireballEffect)
+            {
+                ScheduleVaalFireballSpiral(player, session, releaseAt, SupportedSkill(player, totem.SkillId).Stats,
+                    Pending, Current, () => ClientDrawnVolley(player, session, totem.SkillId, gem,
+                        CaptureGemProjectile(player, session, totem.SkillId, gem, ReleaseAim(),
+                            CaptureSkillCriticalRoll(player, totem.SkillId), sequence, totem: totem), sequence, 0));
+                continue;
+            }
+            session.Schedule(releaseAt, Pending,
                 () =>
                 {
                     var use = CaptureGemProjectile(player, session, totem.SkillId, gem, ReleaseAim(),
@@ -1509,7 +1516,18 @@ public static partial class Game
                         session.World(totem.Id, InstanceProtocol.ChannelFinished(totem.Id, sequence));
                         use = use with { Payload = ScourgeWithStages((ProjectileOffense)use.Payload!, scourgeStages, scourgeStages) };
                     }
-                    return ClientDrawnVolley(player, session, totem.SkillId, gem, use, sequence, 0);
+                    if (effect == VaalSparkEffect)
+                        return PrepareVaalSpark(player, session, totem.SkillId, gem,
+                            SupportedSkill(player, totem.SkillId).Stats, use, sequence, repeatsLeft: 0, canEmit: Current);
+                    use = ClientDrawnVolley(player, session, totem.SkillId, gem, use, sequence, 0);
+                    if (effect == VaalPowerSiphonEffect)
+                        return AimVaalPowerSiphon(player, use, totem.At);
+                    if (effect == VaalLightningArrowEffect)
+                        return PrepareVaalLightningArrow(use, seconds,
+                            SupportedSkill(player, totem.SkillId).Stats.GetValueOrDefault(
+                                Stat.ProjectileRandomAngleBasedOnDistanceToTargetLocationPct))
+                            with { CanEmit = Current };
+                    return use;
                 }, released: formation is null ? null : () => totem.Until = Math.Min(totem.Until, AreaTime(player)));
         }
     }
