@@ -186,8 +186,9 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Partly working
 
-- Delve_Main embeds Hub/Azurite1_Q and real nodes. Dormant defenders still count. The Blood Altar uses native gates,
-  sealing and species-gated recipes. Closing it clears manual beast choices. Full live verification is pending.
+- Delve_Main embeds Hub/Azurite1_Q and real nodes. Dormant defenders still count (Delve live check pending).
+  The Blood Altar uses native gates, sealing and species-gated recipes; closing it clears manual beast choices.
+  Menagerie ritual gates, spawner-pen release, and post-craft arena exit were verified live in 3.29.3c.
 - World/hideout hydration, 0x008f header/shuffle, HideoutRules 17, wake keys, Brequel 0x2eb4 (live check pending).
 - Legion alert, Betrayal board and Ultimatum HUD state sync ([encounters](../docs/game/league-encounters.md)).
 - Abyssal Depths uses interactive ladders in both directions. A live return to Park showed one entrance on re-entry.

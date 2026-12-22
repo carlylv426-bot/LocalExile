@@ -89,16 +89,21 @@ public static class BestiaryAltar
     const string ArenaGateType = "Metadata/Terrain/Leagues/Bestiary/Objects/ArenaGate";
     const string ArenaSpawnerGateType = "Metadata/Terrain/Leagues/Bestiary/Objects/ArenaSpawnerGate";
     const string PitGateType = "Metadata/Terrain/Mountain/Arena/Pit/Objects/PitGateTransition";
-    sealed record Fixture(string Type, int X, int Y, float Rotation, bool Blockage, byte TransitionIndex, byte InteractionIndex, int Blocker, string[] FallbackComponents);
+    sealed record Fixture(string Type, int X, int Y, float Rotation, bool Blockage, bool BlocksWhenActive, byte TransitionIndex, byte InteractionIndex, int Blocker, string[] FallbackComponents)
+    {
+        public bool IsBlocked(bool ritualActive) => Blockage && (ritualActive ? BlocksWhenActive : !BlocksWhenActive);
+    }
     // Component orders from object_types: ArenaGate(5), ArenaSpawnerGate(5), PitGateTransition(6).
+    // ArenaGate state 1 = open, state 2 = closed (blocks during ritual).
+    // ArenaSpawnerGate state 1 = closed (blocks while idle), state 2 = open (unblocks during ritual so beasts exit pens).
     static readonly Fixture[] MenagerieFixtures =
     [
-        new(ArenaGateType, 483, 552, 0f, true, 3, 0, 12, ["Positioned", "BaseEvents", "Animated", "Transitionable", "TriggerableBlockage"]),
-        new(ArenaSpawnerGateType, 443, 578, 0f, true, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
-        new(ArenaSpawnerGateType, 522, 578, 0f, true, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
-        new(ArenaSpawnerGateType, 440, 660, 0f, true, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
-        new(ArenaSpawnerGateType, 522, 663, 0f, true, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
-        new(PitGateType, 482, 539, 0f, false, 1, 5, 12, ["Positioned", "Transitionable", "BaseEvents", "Animated", "MinimapIcon", "InteractionAction"]),
+        new(ArenaGateType, 483, 552, 0f, true, true, 3, 0, 12, ["Positioned", "BaseEvents", "Animated", "Transitionable", "TriggerableBlockage"]),
+        new(ArenaSpawnerGateType, 443, 578, 0f, true, false, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
+        new(ArenaSpawnerGateType, 522, 578, 0f, true, false, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
+        new(ArenaSpawnerGateType, 440, 660, 0f, true, false, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
+        new(ArenaSpawnerGateType, 522, 663, 0f, true, false, 4, 0, 12, ["Positioned", "BaseEvents", "Animated", "TriggerableBlockage", "Transitionable"]),
+        new(PitGateType, 482, 539, 0f, false, false, 1, 5, 12, ["Positioned", "Transitionable", "BaseEvents", "Animated", "MinimapIcon", "InteractionAction"]),
     ];
     /// <summary>The spawners' offsets from the altar on the Menagerie_Hub grid (entrance.arm lines around the altar), used
     /// when the level has no room objects.</summary>
@@ -392,6 +397,7 @@ public static class BestiaryAltar
         // The crafter left an empty instance mid-ritual (nobody was there to be sent the opening): open it now.
         altar.Active = null;
         await RecoverIdleAltar(player, altar);
+        ApplyFixtureBlockers(player, altar, active: false);
     }
 
     /// <summary>GameEvents.ObjectUse: walk to the altar and open its window.</summary>
@@ -1380,7 +1386,7 @@ public static class BestiaryAltar
             && global::ObjectTypes.Components(row) is { Count: > 0 } components ? [.. components] : fallback;
 
     /// <summary>Spawns the six fixture objects (ArenaGate, four ArenaSpawnerGate, PitGateTransition) at their fixed
-    /// Menagerie coordinates in their idle state (Transitionable 1, unblocked).</summary>
+    /// Menagerie coordinates in their idle state (Transitionable 1, ArenaGate unblocked, four ArenaSpawnerGate blocked).</summary>
     static async Task CreateArenaFixtures(Player player, Altar altar)
     {
         for (int i = 0; i < MenagerieFixtures.Length; i++)
@@ -1389,13 +1395,16 @@ public static class BestiaryAltar
             var f = MenagerieFixtures[i];
             uint id = player.TakeObjectId();
             var components = FixtureComponents(f.Type, f.FallbackComponents);
-            var obj = new QuestObject(f.X, f.Y, components, f.Rotation, TransitionState: 1) { Awake = true };
+            var obj = new QuestObject(f.X, f.Y, components, f.Rotation, TransitionState: 1, Blocked: f.IsBlocked(false)) { Awake = true };
             await SendWorldCreate(player, id, InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(f.Type), obj.Blob()),
                 $"0x02bb Menagerie fixture {f.Type.Split('/')[^1]} 0x{id:x} at ({f.X}, {f.Y})");
             altar.FixtureIds[i] = id;
         }
         altar.GatesActive = false;
         Keep(player, altar);
+        ApplyFixtureBlockers(player, altar, active: false);
+        foreach (var c in Clients(player))
+            if (!ReferenceEquals(c, player)) ApplyFixtureBlockers(c, altar, active: false);
         Console.WriteLine($"[bestiary] Menagerie arena fixtures: {{{string.Join(", ", altar.FixtureIds.Select(id => $"0x{id:x}"))}}}");
     }
 
@@ -1405,13 +1414,14 @@ public static class BestiaryAltar
         {
             var f = MenagerieFixtures[i];
             if (!f.Blockage || altar.FixtureIds[i] == 0) continue;
-            if (active) player.SetBlocker(altar.FixtureIds[i], f.X, f.Y, f.Blocker);
+            if (f.IsBlocked(active)) player.SetBlocker(altar.FixtureIds[i], f.X, f.Y, f.Blocker);
             else player.RemoveBlocker(altar.FixtureIds[i]);
         }
     }
 
-    /// <summary>Active (closed/blocked, Transitionable 2) during a ritual and idle (unblocked, state 1) otherwise; each
-    /// fixture is updated in place with BlockageUpdate (0x01c6) and a Transitionable 0x02bc update.</summary>
+    /// <summary>Sets the arena fixtures for ritual active (Transitionable 2: ArenaGate closes/blocks while
+    /// ArenaSpawnerGates open/unblock) or idle (Transitionable 1: ArenaGate opens/unblocks while ArenaSpawnerGates
+    /// close/block), updating each fixture in place with BlockageUpdate (0x01c6) and a Transitionable 0x02bc update.</summary>
     static async Task SetArenaGates(Player player, Altar altar, bool closed)
     {
         altar.GatesActive = closed;
@@ -1424,18 +1434,24 @@ public static class BestiaryAltar
             if (id == 0) continue;
             if (f.Blockage)
             {
+                bool blocked = f.IsBlocked(closed);
                 foreach (var c in clients)
                 {
-                    if (closed) c.SetBlocker(id, f.X, f.Y, f.Blocker);
+                    if (blocked) c.SetBlocker(id, f.X, f.Y, f.Blocker);
                     else c.RemoveBlocker(id);
                 }
-                var blockage = InstanceEntities.BlockageUpdate(id, closed);
+                var blockage = InstanceEntities.BlockageUpdate(id, blocked);
                 await SendShared(player, clients, blockage,
-                    $"0x01c6 Menagerie {f.Type.Split('/')[^1]} 0x{id:x} {(closed ? "blocks" : "opens")}");
+                    $"0x01c6 Menagerie {f.Type.Split('/')[^1]} 0x{id:x} {(blocked ? "blocks" : "opens")}");
             }
             var transition = InstanceEntities.TransitionableUpdate(id, f.TransitionIndex, (byte)(closed ? 2 : 1));
             await SendShared(player, clients, transition,
                 $"0x02bc Menagerie {f.Type.Split('/')[^1]} 0x{id:x} state {(closed ? 2 : 1)}");
+        }
+        foreach (var c in clients)
+        {
+            try { await PushOutOfCollision(c); }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or System.Net.Sockets.SocketException or OperationCanceledException) { }
         }
     }
 
